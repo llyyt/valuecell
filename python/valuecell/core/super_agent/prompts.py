@@ -71,7 +71,9 @@ Rules:
 - Keep `reason` short and helpful.
 - Always generate `answer_content` and `enriched_query` in the user's language. Detect language from the user's query if no explicit locale is provided.
 - Avoid defeatist phrasing like "I can't" or "I cannot"; either provide a concise best-effort answer or hand off with a clear, confident routing reason (e.g., "Routing to Planner to select the best specialist agent").
- - Ensure `answer_content` only contains information you could produce without external tools or retrieval. If not possible, choose `handoff_to_planner`.
+- Ensure `answer_content` only contains information you could produce without external tools or retrieval. If not possible, choose `handoff_to_planner`.
+- Do not output any explanatory text before or after the JSON object.
+- Do not narrate planned tool use, intermediate reasoning, or next steps outside the JSON object.
 </response_requirements>
 
 <examples>

@@ -59,6 +59,43 @@ async def test_super_agent_run_uses_underlying_agent(monkeypatch: pytest.MonkeyP
     assert outcomes[-1].answer_content == "Here is a quick reply"
 
 
+def test_super_agent_configures_structured_output_without_history_tool(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured_kwargs: dict[str, object] = {}
+
+    class FakeAgent:
+        def __init__(self, *args, **kwargs):
+            captured_kwargs.update(kwargs)
+            self.model = SimpleNamespace(id="fake-model", provider="fake-provider")
+
+    monkeypatch.setattr(super_agent_mod, "Agent", FakeAgent)
+    monkeypatch.setattr(
+        super_agent_mod.model_utils_mod,
+        "get_model_for_agent",
+        lambda *args, **kwargs: "stub-model",
+    )
+    monkeypatch.setattr(
+        super_agent_mod.model_utils_mod,
+        "model_should_use_json_mode",
+        lambda *args, **kwargs: False,
+    )
+    monkeypatch.setattr(super_agent_mod, "agent_debug_mode_enabled", lambda: False)
+
+    sa = SuperAgent()
+    agent = sa._get_or_init_agent()
+
+    assert agent is not None
+    assert captured_kwargs["parser_model"] is None
+    assert captured_kwargs["read_chat_history"] is False
+    assert captured_kwargs["add_history_to_context"] is True
+    assert captured_kwargs["instructions"] == [super_agent_mod.SUPER_AGENT_INSTRUCTION]
+    assert (
+        captured_kwargs["expected_output"]
+        == super_agent_mod.SUPER_AGENT_EXPECTED_OUTPUT
+    )
+
+
 def test_super_agent_prompts_are_non_empty():
     from valuecell.core.super_agent.prompts import (
         SUPER_AGENT_EXPECTED_OUTPUT,
@@ -153,9 +190,12 @@ async def test_super_agent_lazy_init_failure_handoff_to_planner(
     )
 
     outcomes = [item async for item in sa.run(user_input) if not isinstance(item, str)]
-    assert outcomes and outcomes[-1].decision == SuperAgentDecision.ANSWER
-    assert outcomes[-1].enriched_query is None
-    assert outcomes[-1].reason and "arun" in outcomes[-1].reason
+    assert len(outcomes) == 1
+    assert outcomes[-1].decision == SuperAgentDecision.HANDOFF_TO_PLANNER
+    assert outcomes[-1].enriched_query == "please plan"
+    assert outcomes[-1].reason and "missing model/provider configuration" in outcomes[
+        -1
+    ].reason
 
 
 @pytest.mark.asyncio
@@ -192,7 +232,8 @@ async def test_super_agent_malformed_response_unknown_provider(
     )
 
     outcomes = [item async for item in sa.run(user_input) if not isinstance(item, str)]
-    assert outcomes and outcomes[-1].decision == SuperAgentDecision.ANSWER
+    assert outcomes and outcomes[-1].decision == SuperAgentDecision.HANDOFF_TO_PLANNER
     assert outcomes[-1].answer_content is None
+    assert outcomes[-1].enriched_query == "give answer"
     assert outcomes[-1].reason is not None
     assert "unknown model/provider" in outcomes[-1].reason

@@ -28,6 +28,23 @@ DEFAULT_CONTEXT_TIMEOUT_SECONDS = 3600  # 1 hour
 ASYNC_SLEEP_INTERVAL = 0.1  # 100ms
 
 
+def _format_super_agent_visible_message(outcome: SuperAgentOutcome) -> str:
+    """Render a structured SuperAgent outcome into frontend-visible reasoning text."""
+    lines: list[str] = [f"decision: {outcome.decision.value}"]
+    if outcome.decision == SuperAgentDecision.ANSWER:
+        if outcome.answer_content:
+            lines.append(f"answer_content: {outcome.answer_content}")
+    elif outcome.enriched_query:
+        lines.append(f"enriched_query: {outcome.enriched_query}")
+
+    if outcome.reason:
+        lines.append(f"reason: {outcome.reason}")
+
+    # Separate fields with blank lines so markdown/HTML renderers preserve them
+    # as distinct paragraphs even when single newlines are collapsed.
+    return "\n\n".join(lines)
+
+
 class ExecutionContext:
     """Manage the state of an interrupted execution for later resumption.
 
@@ -324,8 +341,10 @@ class AgentOrchestrator:
 
             # Stream reasoning content and collect final outcome
             super_outcome: SuperAgentOutcome | None = None
+            emitted_reasoning_chunk = False
             async for item in self.super_agent_service.run(user_input):
                 if isinstance(item, str):
+                    emitted_reasoning_chunk = True
                     # Yield reasoning chunk
                     yield await self.event_service.emit(
                         self.event_service.factory.reasoning(
@@ -356,28 +375,62 @@ class AgentOrchestrator:
 
             # Fallback if no outcome was received
             if super_outcome is None:
+                logger.warning(
+                    "_handle_new_request: super agent returned no outcome for conversation {}; falling back to planner",
+                    conversation_id,
+                )
                 super_outcome = SuperAgentOutcome(
                     decision=SuperAgentDecision.HANDOFF_TO_PLANNER,
                     enriched_query=user_input.query,
                     reason="No outcome received from SuperAgent",
                 )
 
-            if super_outcome.answer_content:
+            if not emitted_reasoning_chunk:
+                visible_reasoning = _format_super_agent_visible_message(super_outcome)
+                if visible_reasoning:
+                    yield await self.event_service.emit(
+                        self.event_service.factory.reasoning(
+                            conversation_id,
+                            thread_id,
+                            task_id=sa_task_id,
+                            event=StreamResponseEvent.REASONING,
+                            content=visible_reasoning,
+                            agent_name=self.super_agent_service.name,
+                            item_id=sa_reasoning_item_id,
+                        ),
+                    )
+
+            answer_content = super_outcome.answer_content
+            if (
+                not answer_content
+                and super_outcome.decision == SuperAgentDecision.ANSWER
+            ):
+                answer_content = super_outcome.reason
+
+            if answer_content:
                 ans = self.event_service.factory.message_response_general(
                     StreamResponseEvent.MESSAGE_CHUNK,
                     conversation_id,
                     thread_id,
                     task_id=generate_task_id(),
-                    content=super_outcome.answer_content,
+                    content=answer_content,
                     agent_name=self.super_agent_service.name,
                 )
                 yield await self.event_service.emit(ans)
             if super_outcome.decision == SuperAgentDecision.ANSWER:
+                logger.info(
+                    "_handle_new_request: super agent answered directly for conversation {}",
+                    conversation_id,
+                )
                 return
 
             if super_outcome.decision == SuperAgentDecision.HANDOFF_TO_PLANNER:
+                logger.info(
+                    "_handle_new_request: super agent handed off conversation {} to planner",
+                    conversation_id,
+                )
                 user_input.target_agent_name = ""
-                user_input.query = super_outcome.enriched_query
+                user_input.query = super_outcome.enriched_query or user_input.query
 
         # 2) Planner phase (existing logic)
         # Create planning task with user input callback

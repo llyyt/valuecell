@@ -540,6 +540,171 @@ async def test_super_agent_answer_short_circuits_planner(
 
 
 @pytest.mark.asyncio
+async def test_super_agent_handoff_continues_to_planner(
+    orchestrator: AgentOrchestrator,
+):
+    outcome = SuperAgentOutcome(
+        decision=SuperAgentDecision.HANDOFF_TO_PLANNER,
+        answer_content=None,
+        enriched_query="查找金牛化工最新财报",
+        reason="Super agent unavailable",
+    )
+
+    async def _run(user_input):
+        yield outcome
+
+    orchestrator.super_agent_service = SimpleNamespace(
+        name="ValueCellAgent",
+        run=_run,
+    )
+
+    user_input = UserInput(
+        query="金牛化工近期财报如何",
+        target_agent_name=orchestrator.super_agent_service.name,
+        meta=UserInputMetadata(conversation_id="conv-handoff", user_id="user-handoff"),
+    )
+
+    responses = []
+    async for resp in orchestrator.process_user_input(user_input):
+        responses.append(resp)
+
+    orchestrator.plan_service.planner.create_plan.assert_awaited_once()
+    assert any(getattr(resp, "event", None) == "tool_call_started" for resp in responses)
+
+
+@pytest.mark.asyncio
+async def test_super_agent_answer_uses_reason_when_answer_content_missing(
+    orchestrator: AgentOrchestrator,
+):
+    outcome = SuperAgentOutcome(
+        decision=SuperAgentDecision.ANSWER,
+        answer_content=None,
+        enriched_query=None,
+        reason="Fallback reply from reason",
+    )
+
+    async def _run(user_input):
+        yield outcome
+
+    orchestrator.super_agent_service = SimpleNamespace(
+        name="ValueCellAgent",
+        run=_run,
+    )
+
+    user_input = UserInput(
+        query="测试问题",
+        target_agent_name=orchestrator.super_agent_service.name,
+        meta=UserInputMetadata(conversation_id="conv-answer-reason", user_id="user"),
+    )
+
+    responses = []
+    async for resp in orchestrator.process_user_input(user_input):
+        responses.append(resp)
+
+    orchestrator.plan_service.planner.create_plan.assert_not_called()
+    payload_contents = [
+        getattr(resp.data.payload, "content", "")
+        for resp in responses
+        if getattr(resp, "data", None) and getattr(resp.data, "payload", None)
+    ]
+    assert any("Fallback reply from reason" in content for content in payload_contents)
+
+
+@pytest.mark.asyncio
+async def test_super_agent_answer_emits_visible_reasoning(
+    orchestrator: AgentOrchestrator,
+):
+    outcome = SuperAgentOutcome(
+        decision=SuperAgentDecision.ANSWER,
+        answer_content="6",
+        enriched_query=None,
+        reason="Simple arithmetic",
+    )
+
+    async def _run(user_input):
+        yield outcome
+
+    orchestrator.super_agent_service = SimpleNamespace(
+        name="ValueCellAgent",
+        run=_run,
+    )
+
+    user_input = UserInput(
+        query="3+3等于多少",
+        target_agent_name=orchestrator.super_agent_service.name,
+        meta=UserInputMetadata(
+            conversation_id="conv-visible-answer",
+            user_id="user-visible-answer",
+        ),
+    )
+
+    responses = []
+    async for resp in orchestrator.process_user_input(user_input):
+        responses.append(resp)
+
+    payload_contents = [
+        getattr(resp.data.payload, "content", "")
+        for resp in responses
+        if getattr(resp, "data", None) and getattr(resp.data, "payload", None)
+    ]
+    assert any("decision: answer" in content for content in payload_contents)
+    assert any("answer_content: 6" in content for content in payload_contents)
+    assert any("reason: Simple arithmetic" in content for content in payload_contents)
+    assert any(content == "6" for content in payload_contents)
+
+
+@pytest.mark.asyncio
+async def test_super_agent_handoff_emits_visible_reasoning(
+    orchestrator: AgentOrchestrator,
+):
+    outcome = SuperAgentOutcome(
+        decision=SuperAgentDecision.HANDOFF_TO_PLANNER,
+        answer_content=None,
+        enriched_query="查询中国电建最新财报数据和分析",
+        reason="需要访问实时财务数据和专业分析工具",
+    )
+
+    async def _run(user_input):
+        yield outcome
+
+    orchestrator.super_agent_service = SimpleNamespace(
+        name="ValueCellAgent",
+        run=_run,
+    )
+
+    user_input = UserInput(
+        query="中国电建最近财报怎样",
+        target_agent_name=orchestrator.super_agent_service.name,
+        meta=UserInputMetadata(
+            conversation_id="conv-visible-handoff",
+            user_id="user-visible-handoff",
+        ),
+    )
+
+    responses = []
+    async for resp in orchestrator.process_user_input(user_input):
+        responses.append(resp)
+
+    payload_contents = [
+        getattr(resp.data.payload, "content", "")
+        for resp in responses
+        if getattr(resp, "data", None) and getattr(resp.data, "payload", None)
+    ]
+    assert any(
+        "decision: handoff_to_planner" in content for content in payload_contents
+    )
+    assert any(
+        "enriched_query: 查询中国电建最新财报数据和分析" in content
+        for content in payload_contents
+    )
+    assert any(
+        "reason: 需要访问实时财务数据和专业分析工具" in content
+        for content in payload_contents
+    )
+    assert any(getattr(resp, "event", None) == "tool_call_started" for resp in responses)
+
+
+@pytest.mark.asyncio
 async def test_handle_user_input_for_require_user_input_conversation(
     orchestrator: AgentOrchestrator,
     sample_user_input: UserInput,

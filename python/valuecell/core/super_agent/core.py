@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 import valuecell.utils.model as model_utils_mod
 from valuecell.core.super_agent.prompts import (
+    SUPER_AGENT_EXPECTED_OUTPUT,
     SUPER_AGENT_INSTRUCTION,
 )
 from valuecell.core.types import UserInput
@@ -62,18 +63,18 @@ class SuperAgent:
 
             return Agent(
                 model=with_model,
-                parser_model=with_model,
+                parser_model=None,
                 markdown=False,
                 debug_mode=agent_debug_mode_enabled(),
                 instructions=[SUPER_AGENT_INSTRUCTION],
-                # expected_output=SUPER_AGENT_EXPECTED_OUTPUT,
                 output_schema=SuperAgentOutcome,
+                expected_output=SUPER_AGENT_EXPECTED_OUTPUT,
                 use_json_mode=model_utils_mod.model_should_use_json_mode(with_model),
                 db=InMemoryDb(),
                 add_datetime_to_context=True,
                 add_history_to_context=True,
                 num_history_runs=5,
-                read_chat_history=True,
+                read_chat_history=False,
                 enable_session_summaries=enable_summaries,
             )
 
@@ -137,11 +138,16 @@ class SuperAgent:
         agent = self._get_or_init_agent()
         if agent is None:
             # Fallback: handoff directly to planner without super agent model
+            logger.warning(
+                "SuperAgent unavailable for conversation {}; falling back to planner",
+                user_input.meta.conversation_id,
+            )
             yield SuperAgentOutcome(
                 decision=SuperAgentDecision.HANDOFF_TO_PLANNER,
                 enriched_query=user_input.query,
                 reason="SuperAgent unavailable: missing model/provider configuration",
             )
+            return
 
         try:
             model = agent.model
@@ -157,12 +163,21 @@ class SuperAgent:
                 stream=True,
             ):
                 if response.content_type == "str":
+                    logger.info(
+                        "SuperAgent produced reasoning chunk for conversation {}",
+                        user_input.meta.conversation_id,
+                    )
                     yield response.content
                     continue
 
                 # Only process non-string content as final outcome
                 final_outcome = response.content
                 if not isinstance(final_outcome, SuperAgentOutcome):
+                    logger.warning(
+                        "SuperAgent produced malformed outcome for conversation {}: {}",
+                        user_input.meta.conversation_id,
+                        final_outcome,
+                    )
                     answer_content = (
                         f"SuperAgent produced a malformed response: `{final_outcome}`. "
                         f"Please check the capabilities of your model `{model_description}` and try again later."
@@ -172,11 +187,20 @@ class SuperAgent:
                         answer_content=answer_content,
                     )
 
+                logger.info(
+                    "SuperAgent finished triage for conversation {} with decision={}, has_answer_content={}, has_enriched_query={}",
+                    user_input.meta.conversation_id,
+                    final_outcome.decision.value,
+                    final_outcome.answer_content is not None,
+                    final_outcome.enriched_query is not None,
+                )
                 yield final_outcome
 
         except Exception as e:
+            logger.warning("SuperAgent failed during triage: {}", e)
             yield SuperAgentOutcome(
-                decision=SuperAgentDecision.ANSWER,
+                decision=SuperAgentDecision.HANDOFF_TO_PLANNER,
+                enriched_query=user_input.query,
                 reason=(
                     f"SuperAgent encountered an error: {e}."
                     f"Please check the capabilities of your model `{model_description}` and try again later."
